@@ -23,6 +23,7 @@ export const PAGE = `<!doctype html>
 <body>
 <h1>Kai session</h1>
 <div id="summary" class="muted">Loading…</div>
+<div id="live" class="muted"></div>
 <table>
   <thead><tr><th>Time</th><th>Agent</th><th>Event</th><th>Name</th><th>Package</th><th>Detail</th></tr></thead>
   <tbody id="rows"></tbody>
@@ -63,9 +64,13 @@ function actor(record, agentNames) {
 }
 
 function render({session, records}) {
-  const agentNames = new Map(records
-    .filter(record => record.kind === 'agent.started')
-    .map(record => [record.agentId, record.name]));
+  if (!session) {
+    document.getElementById('summary').textContent = 'Waiting for the next Copilot session…';
+    return 'waiting';
+  }
+  for (const record of records) {
+    if (record.kind === 'agent.started') agentNames.set(record.agentId, record.name);
+  }
   document.getElementById('summary').textContent = [
     session.repository ?? 'no repository',
     session.branch,
@@ -73,7 +78,6 @@ function render({session, records}) {
     session.status,
   ].filter(Boolean).join(' · ');
   const rows = document.getElementById('rows');
-  rows.replaceChildren();
   for (const record of records) {
     const row = document.createElement('tr');
     const group = record.kind.split('.')[0];
@@ -87,13 +91,31 @@ function render({session, records}) {
       cell(detail(record), 'muted'),
     );
     rows.append(row);
+    lastSeq = record.seq;
   }
+  const live = document.getElementById('live');
+  live.textContent = session.status === 'ended'
+    ? 'Session ended'
+    : 'Live · updated ' + new Date().toLocaleTimeString();
+  return session.status;
 }
 
-fetch('/api/session?token=' + encodeURIComponent(token))
-  .then(response => response.ok ? response.json() : Promise.reject(new Error(response.status)))
-  .then(render)
-  .catch(error => { document.getElementById('summary').textContent = 'Could not load: ' + error.message; });
+const agentNames = new Map();
+let lastSeq = 0;
+
+async function poll() {
+  try {
+    const response = await fetch('/api/session?since=' + lastSeq + '&token=' + encodeURIComponent(token));
+    if (!response.ok) throw new Error(response.status);
+    const status = render(await response.json());
+    if (status === 'ended') return;
+  } catch (error) {
+    document.getElementById('live').textContent = 'Not updating: ' + error.message;
+  }
+  setTimeout(poll, 2000);
+}
+
+poll();
 </script>
 </body>
 </html>

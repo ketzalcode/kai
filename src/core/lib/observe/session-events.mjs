@@ -20,13 +20,17 @@ export function sessionLogPath(stateDir, sessionId) {
   return join(stateDir, sessionId, 'events.jsonl');
 }
 
-export function latestSessionId(stateDir) {
-  if (!existsSync(stateDir)) return null;
-  const sessions = readdirSync(stateDir, {withFileTypes: true})
+export function listSessionIds(stateDir) {
+  if (!existsSync(stateDir)) return [];
+  return readdirSync(stateDir, {withFileTypes: true})
     .filter(entry => entry.isDirectory())
-    .map(entry => ({id: entry.name, log: sessionLogPath(stateDir, entry.name)}))
-    .filter(session => existsSync(session.log))
-    .map(session => ({...session, modified: statSync(session.log).mtimeMs}))
+    .map(entry => entry.name)
+    .filter(id => existsSync(sessionLogPath(stateDir, id)));
+}
+
+export function latestSessionId(stateDir) {
+  const sessions = listSessionIds(stateDir)
+    .map(id => ({id, modified: statSync(sessionLogPath(stateDir, id)).mtimeMs}))
     .sort((a, b) => b.modified - a.modified);
   return sessions[0]?.id ?? null;
 }
@@ -94,7 +98,7 @@ export function toRecord(event) {
   }
 }
 
-export function parseSessionLog(text, {sessionId = null, kaiOnly = true} = {}) {
+export function projectLines(text, {kaiOnly = true} = {}) {
   const records = [];
   let unreadableLines = 0;
   for (const line of text.split(/\r?\n/)) {
@@ -109,9 +113,15 @@ export function parseSessionLog(text, {sessionId = null, kaiOnly = true} = {}) {
     const record = toRecord(event);
     if (!record) continue;
     if (kaiOnly && !isKaiRecord(record)) continue;
-    records.push({seq: records.length + 1, sessionId, ...record});
+    records.push(record);
   }
-  return {sessionId, records, unreadableLines};
+  return {records, unreadableLines};
+}
+
+export function parseSessionLog(text, {sessionId = null, kaiOnly = true} = {}) {
+  const projected = projectLines(text, {kaiOnly});
+  const records = projected.records.map((record, index) => ({seq: index + 1, sessionId, ...record}));
+  return {sessionId, records, unreadableLines: projected.unreadableLines};
 }
 
 export function readSessionRecords(stateDir, sessionId, options = {}) {

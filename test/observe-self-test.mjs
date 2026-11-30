@@ -1,5 +1,9 @@
 import assert from 'node:assert/strict';
+import {appendFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
 import test from 'node:test';
+import {createSessionCache} from '../src/core/lib/observe/session-cache.mjs';
 import {parseSessionLog} from '../src/core/lib/observe/session-events.mjs';
 
 const line = event => JSON.stringify(event);
@@ -31,4 +35,22 @@ test('--all keeps non-Kai skills by name only', () => {
   const {records} = parseSessionLog(log, {kaiOnly: false});
   const personal = records.find(record => record.name === 'personal-notes');
   assert.deepEqual([personal.kind, personal.pack], ['skill.loaded', null]);
+});
+
+test('the session cache returns only records appended since a sequence number', t => {
+  const stateDir = mkdtempSync(join(tmpdir(), 'kai-observe-'));
+  t.after(() => rmSync(stateDir, {recursive: true, force: true}));
+  mkdirSync(join(stateDir, 's1'));
+  const path = join(stateDir, 's1', 'events.jsonl');
+  const lines = log.split('\n');
+  writeFileSync(path, `${lines.slice(0, 2).join('\n')}\n`);
+
+  const cache = createSessionCache({stateDir, sessionId: 's1'});
+  assert.deepEqual(cache.since(0).map(record => record.kind), ['session.started', 'skill.loaded']);
+
+  appendFileSync(path, `${lines.slice(2, 5).join('\n')}\n`);
+  assert.deepEqual(cache.since(2).map(record => [record.seq, record.kind]), [
+    [3, 'agent.started'],
+    [4, 'skill.loaded'],
+  ]);
 });

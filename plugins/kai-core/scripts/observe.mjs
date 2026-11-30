@@ -9,7 +9,7 @@ import {
 
 // src/core/observe.mjs
 var USAGE = [
-  "usage: observe.mjs [--session <id>] [--all] [--port <n>] [--state-dir <dir>]",
+  "usage: observe.mjs [--session <id> | --next] [--all] [--port <n>] [--state-dir <dir>]",
   "       observe.mjs --print [--session <id>] [--all] [--state-dir <dir>]"
 ].join("\n");
 function option(argv, name) {
@@ -23,7 +23,7 @@ function printRecords({ stateDir, sessionId, kaiOnly }) {
 }
 async function serve({ stateDir, sessionId, kaiOnly, port }) {
   const { url } = await startObserveServer({ stateDir, sessionId, kaiOnly, port });
-  console.log(`Kai observation for session ${sessionId}`);
+  console.log(sessionId ? `Kai observation for session ${sessionId}` : "Kai observation: waiting for the next Copilot session");
   console.log(url);
   console.log("Press Ctrl+C to stop.");
 }
@@ -33,17 +33,22 @@ async function main(argv) {
     return 0;
   }
   const stateDir = option(argv, "--state-dir") ?? defaultSessionStateDir();
+  const kaiOnly = !argv.includes("--all");
+  const port = Number(option(argv, "--port") ?? 0);
+  if (argv.includes("--next")) {
+    await serve({ stateDir, sessionId: null, kaiOnly, port });
+    return void 0;
+  }
   const sessionId = option(argv, "--session") ?? latestSessionId(stateDir);
   if (!sessionId) {
     console.error(`no session log found under ${stateDir}`);
     return 1;
   }
-  const kaiOnly = !argv.includes("--all");
   if (argv.includes("--print")) {
     printRecords({ stateDir, sessionId, kaiOnly });
     return 0;
   }
-  await serve({ stateDir, sessionId, kaiOnly, port: Number(option(argv, "--port") ?? 0) });
+  await serve({ stateDir, sessionId, kaiOnly, port });
   return void 0;
 }
 main(process.argv.slice(2)).then((code) => {

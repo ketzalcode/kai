@@ -9200,6 +9200,7 @@ var PAGE = `<!doctype html>
 <body>
 <h1>Kai session</h1>
 <div id="summary" class="muted">Loading\u2026</div>
+<div id="live" class="muted"></div>
 <table>
   <thead><tr><th>Time</th><th>Agent</th><th>Event</th><th>Name</th><th>Package</th><th>Detail</th></tr></thead>
   <tbody id="rows"></tbody>
@@ -9240,9 +9241,13 @@ function actor(record, agentNames) {
 }
 
 function render({session, records}) {
-  const agentNames = new Map(records
-    .filter(record => record.kind === 'agent.started')
-    .map(record => [record.agentId, record.name]));
+  if (!session) {
+    document.getElementById('summary').textContent = 'Waiting for the next Copilot session\u2026';
+    return 'waiting';
+  }
+  for (const record of records) {
+    if (record.kind === 'agent.started') agentNames.set(record.agentId, record.name);
+  }
   document.getElementById('summary').textContent = [
     session.repository ?? 'no repository',
     session.branch,
@@ -9250,7 +9255,6 @@ function render({session, records}) {
     session.status,
   ].filter(Boolean).join(' \xB7 ');
   const rows = document.getElementById('rows');
-  rows.replaceChildren();
   for (const record of records) {
     const row = document.createElement('tr');
     const group = record.kind.split('.')[0];
@@ -9264,13 +9268,31 @@ function render({session, records}) {
       cell(detail(record), 'muted'),
     );
     rows.append(row);
+    lastSeq = record.seq;
   }
+  const live = document.getElementById('live');
+  live.textContent = session.status === 'ended'
+    ? 'Session ended'
+    : 'Live \xB7 updated ' + new Date().toLocaleTimeString();
+  return session.status;
 }
 
-fetch('/api/session?token=' + encodeURIComponent(token))
-  .then(response => response.ok ? response.json() : Promise.reject(new Error(response.status)))
-  .then(render)
-  .catch(error => { document.getElementById('summary').textContent = 'Could not load: ' + error.message; });
+const agentNames = new Map();
+let lastSeq = 0;
+
+async function poll() {
+  try {
+    const response = await fetch('/api/session?since=' + lastSeq + '&token=' + encodeURIComponent(token));
+    if (!response.ok) throw new Error(response.status);
+    const status = render(await response.json());
+    if (status === 'ended') return;
+  } catch (error) {
+    document.getElementById('live').textContent = 'Not updating: ' + error.message;
+  }
+  setTimeout(poll, 2000);
+}
+
+poll();
 </script>
 </body>
 </html>
@@ -9279,6 +9301,9 @@ fetch('/api/session?token=' + encodeURIComponent(token))
 // src/core/lib/observe/server.mjs
 import { randomBytes as randomBytes2 } from "node:crypto";
 import { createServer } from "node:http";
+
+// src/core/lib/observe/session-cache.mjs
+import { closeSync as closeSync4, fstatSync as fstatSync3, openSync as openSync4, readSync as readSync2 } from "node:fs";
 
 // src/core/lib/observe/session-events.mjs
 import { existsSync as existsSync12, readdirSync as readdirSync2, readFileSync as readFileSync6, statSync as statSync3 } from "node:fs";
@@ -9291,9 +9316,12 @@ function defaultSessionStateDir() {
 function sessionLogPath(stateDir, sessionId) {
   return join12(stateDir, sessionId, "events.jsonl");
 }
+function listSessionIds(stateDir) {
+  if (!existsSync12(stateDir)) return [];
+  return readdirSync2(stateDir, { withFileTypes: true }).filter((entry) => entry.isDirectory()).map((entry) => entry.name).filter((id) => existsSync12(sessionLogPath(stateDir, id)));
+}
 function latestSessionId(stateDir) {
-  if (!existsSync12(stateDir)) return null;
-  const sessions = readdirSync2(stateDir, { withFileTypes: true }).filter((entry) => entry.isDirectory()).map((entry) => ({ id: entry.name, log: sessionLogPath(stateDir, entry.name) })).filter((session) => existsSync12(session.log)).map((session) => ({ ...session, modified: statSync3(session.log).mtimeMs })).sort((a, b) => b.modified - a.modified);
+  const sessions = listSessionIds(stateDir).map((id) => ({ id, modified: statSync3(sessionLogPath(stateDir, id)).mtimeMs })).sort((a, b) => b.modified - a.modified);
   return sessions[0]?.id ?? null;
 }
 function packFromSkillPath(path2) {
@@ -9349,7 +9377,7 @@ function toRecord(event) {
       return null;
   }
 }
-function parseSessionLog(text2, { sessionId = null, kaiOnly = true } = {}) {
+function projectLines(text2, { kaiOnly = true } = {}) {
   const records2 = [];
   let unreadableLines = 0;
   for (const line of text2.split(/\r?\n/)) {
@@ -9364,13 +9392,58 @@ function parseSessionLog(text2, { sessionId = null, kaiOnly = true } = {}) {
     const record2 = toRecord(event);
     if (!record2) continue;
     if (kaiOnly && !isKaiRecord(record2)) continue;
-    records2.push({ seq: records2.length + 1, sessionId, ...record2 });
+    records2.push(record2);
   }
-  return { sessionId, records: records2, unreadableLines };
+  return { records: records2, unreadableLines };
+}
+function parseSessionLog(text2, { sessionId = null, kaiOnly = true } = {}) {
+  const projected = projectLines(text2, { kaiOnly });
+  const records2 = projected.records.map((record2, index) => ({ seq: index + 1, sessionId, ...record2 }));
+  return { sessionId, records: records2, unreadableLines: projected.unreadableLines };
 }
 function readSessionRecords(stateDir, sessionId, options2 = {}) {
   const text2 = readFileSync6(sessionLogPath(stateDir, sessionId), "utf8");
   return parseSessionLog(text2, { ...options2, sessionId });
+}
+
+// src/core/lib/observe/session-cache.mjs
+var NEWLINE = 10;
+function createSessionCache({ stateDir, sessionId, kaiOnly = true }) {
+  const path2 = sessionLogPath(stateDir, sessionId);
+  const records2 = [];
+  let offset = 0;
+  function readAppendedText() {
+    const fd = openSync4(path2, "r");
+    try {
+      const size = fstatSync3(fd).size;
+      if (size <= offset) return "";
+      const buffer = Buffer.alloc(size - offset);
+      readSync2(fd, buffer, 0, buffer.length, offset);
+      const lastNewline = buffer.lastIndexOf(NEWLINE);
+      if (lastNewline < 0) return "";
+      offset += lastNewline + 1;
+      return buffer.subarray(0, lastNewline + 1).toString("utf8");
+    } finally {
+      closeSync4(fd);
+    }
+  }
+  function refresh() {
+    const text2 = readAppendedText();
+    for (const record2 of projectLines(text2, { kaiOnly }).records) {
+      records2.push({ seq: records2.length + 1, sessionId, ...record2 });
+    }
+  }
+  return {
+    sessionId,
+    records() {
+      refresh();
+      return records2;
+    },
+    since(seq) {
+      refresh();
+      return records2.filter((record2) => record2.seq > seq);
+    }
+  };
 }
 
 // src/core/lib/observe/server.mjs
@@ -9394,8 +9467,16 @@ function send(response, status, contentType, body) {
   });
   response.end(body);
 }
-function startObserveServer({ stateDir, sessionId, kaiOnly = true, port = 0 }) {
+function startObserveServer({ stateDir, sessionId = null, kaiOnly = true, port = 0 }) {
   const token = randomBytes2(16).toString("hex");
+  const existingSessions = new Set(listSessionIds(stateDir));
+  let cache = sessionId ? createSessionCache({ stateDir, sessionId, kaiOnly }) : null;
+  function activeCache() {
+    if (cache) return cache;
+    const next = listSessionIds(stateDir).find((id) => !existingSessions.has(id));
+    if (next) cache = createSessionCache({ stateDir, sessionId: next, kaiOnly });
+    return cache;
+  }
   const server = createServer((request, response) => {
     const boundPort = server.address().port;
     const allowedHosts = /* @__PURE__ */ new Set([`127.0.0.1:${boundPort}`, `localhost:${boundPort}`]);
@@ -9405,8 +9486,11 @@ function startObserveServer({ stateDir, sessionId, kaiOnly = true, port = 0 }) {
     if (url.searchParams.get("token") !== token) return send(response, 403, "text/plain", "forbidden");
     if (url.pathname === "/") return send(response, 200, "text/html; charset=utf-8", PAGE);
     if (url.pathname === "/api/session") {
-      const { records: records2 } = readSessionRecords(stateDir, sessionId, { kaiOnly });
-      const body = JSON.stringify({ session: sessionSummary(sessionId, records2), records: records2 });
+      const active = activeCache();
+      if (!active) return send(response, 200, "application/json", JSON.stringify({ session: null, records: [] }));
+      const since = Number(url.searchParams.get("since") ?? 0) || 0;
+      const records2 = active.since(since);
+      const body = JSON.stringify({ session: sessionSummary(active.sessionId, active.records()), records: records2 });
       return send(response, 200, "application/json", body);
     }
     return send(response, 404, "text/plain", "not found");

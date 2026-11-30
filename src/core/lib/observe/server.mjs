@@ -5,7 +5,8 @@
 import {randomBytes} from 'node:crypto';
 import {createServer} from 'node:http';
 import {PAGE} from './page.mjs';
-import {readSessionRecords} from './session-events.mjs';
+import {createSessionCache} from './session-cache.mjs';
+import {listSessionIds} from './session-events.mjs';
 
 export function sessionSummary(sessionId, records) {
   const started = records.find(record => record.kind === 'session.started');
@@ -29,8 +30,20 @@ function send(response, status, contentType, body) {
   response.end(body);
 }
 
-export function startObserveServer({stateDir, sessionId, kaiOnly = true, port = 0}) {
+// Without a `sessionId`, the server waits for the first session that starts
+// after it does.
+export function startObserveServer({stateDir, sessionId = null, kaiOnly = true, port = 0}) {
   const token = randomBytes(16).toString('hex');
+  const existingSessions = new Set(listSessionIds(stateDir));
+  let cache = sessionId ? createSessionCache({stateDir, sessionId, kaiOnly}) : null;
+
+  function activeCache() {
+    if (cache) return cache;
+    const next = listSessionIds(stateDir).find(id => !existingSessions.has(id));
+    if (next) cache = createSessionCache({stateDir, sessionId: next, kaiOnly});
+    return cache;
+  }
+
   const server = createServer((request, response) => {
     const boundPort = server.address().port;
     const allowedHosts = new Set([`127.0.0.1:${boundPort}`, `localhost:${boundPort}`]);
@@ -42,8 +55,11 @@ export function startObserveServer({stateDir, sessionId, kaiOnly = true, port = 
 
     if (url.pathname === '/') return send(response, 200, 'text/html; charset=utf-8', PAGE);
     if (url.pathname === '/api/session') {
-      const {records} = readSessionRecords(stateDir, sessionId, {kaiOnly});
-      const body = JSON.stringify({session: sessionSummary(sessionId, records), records});
+      const active = activeCache();
+      if (!active) return send(response, 200, 'application/json', JSON.stringify({session: null, records: []}));
+      const since = Number(url.searchParams.get('since') ?? 0) || 0;
+      const records = active.since(since);
+      const body = JSON.stringify({session: sessionSummary(active.sessionId, active.records()), records});
       return send(response, 200, 'application/json', body);
     }
     return send(response, 404, 'text/plain', 'not found');
