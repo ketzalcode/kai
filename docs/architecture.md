@@ -135,6 +135,7 @@ the Project Management database.
 | Live peer subagents | Yes | No; use durable Core records |
 | Localhost browser automation | Configured Playwright MCP | Public URLs when configured |
 | Human-receipt journal | Supported CLI sessions | Not assumed |
+| [Session observation](session-observation.md) | Local session log | No |
 
 Missing capabilities narrow the workflow or produce `UNSUPPORTED_HOST`; they
 never become inferred success.

@@ -42,6 +42,19 @@ For repo-local placement, `.kai/` is ignored and untracked. External placement
 keeps the same private layout outside the project. Core does not initialize
 Project Management or empty department directories.
 
+## Session observation
+
+See which Kai skills and agents a Copilot CLI session used, live:
+
+```text
+node "<kai-core-plugin>/scripts/observe.mjs"
+```
+
+It opens a read-only page on `127.0.0.1` for the most recently active session
+(`--session <id>` picks another) and runs until Ctrl+C. Only one observer runs
+at a time; it records itself in `~/.kai/observe.lock` and writes nothing else.
+See [Session observation](https://github.com/ketzalcode/kai/blob/main/docs/session-observation.md).
+
 ## Durable assets
 
 Core creates a directory only on the first authorized write. Write project

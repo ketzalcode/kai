@@ -35,13 +35,13 @@ executable release actions beyond recording state. Re-entry also needs measured
 evidence that the capability should be an agent rather than an explicit skill
 or host command.
 
-`fleet-observation` is parked with its former hook and scripts because the host
-does not emit lifecycle events for Kai custom agents. Re-entry requires observed
-host support that makes absence and participation claims reliable.
+Fleet observation re-entered as Core session observation in
+[#105](https://github.com/ketzalcode/kai/issues/105); see
+[Session observation](../../docs/session-observation.md). The parked hook,
+watcher, and skill were removed.
 
 | Component | Kind | Original path | Status |
 | --- | --- | --- | --- |
 | `eng-builder-platform` | agent | `plugins/kai-engineering/agents/eng-builder-platform.agent.md` | inactive; requires repository-learning redesign |
 | `workflow-ship` | agent | `plugins/kai-engineering/agents/workflow-ship.agent.md` | inactive; requires meaningful release actions |
 | `issue-analysis` | skill | `plugins/kai-core/skills/kai-core-issue-analysis/SKILL.md` | inactive; needs an active Engineering issue/feedback owner |
-| `fleet-observation` | skill + hook/scripts | `plugins/kai-core/skills/kai-core-fleet-observation/SKILL.md` | inactive; current host cannot observe Kai agents |
