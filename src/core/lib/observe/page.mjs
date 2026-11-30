@@ -9,6 +9,8 @@ export const PAGE = `<!doctype html>
 <style>
   body { font: 14px system-ui, sans-serif; margin: 24px; color: #1f2328; }
   h1 { font-size: 20px; margin: 0 0 4px; }
+  .toolbar { display: flex; gap: 16px; align-items: center; margin-top: 12px; }
+  .running { display: inline-block; padding: 2px 10px; border-radius: 12px; background: #ddf4ff; color: #0969da; margin-right: 6px; }
   table { border-collapse: collapse; width: 100%; margin-top: 16px; }
   th, td { text-align: left; padding: 6px 10px; border-bottom: 1px solid #d0d7de; }
   th { font-weight: 600; background: #f6f8fa; }
@@ -16,14 +18,18 @@ export const PAGE = `<!doctype html>
   .kind-skill { color: #0969da; }
   .kind-agent { color: #8250df; }
   .kind-session { color: #656d76; }
-  .nested { padding-left: 24px; }
+  .nested { padding-left: 28px; }
   footer { margin-top: 16px; font-size: 12px; color: #656d76; }
 </style>
 </head>
 <body>
 <h1>Kai session</h1>
 <div id="summary" class="muted">Loading…</div>
-<div id="live" class="muted"></div>
+<div class="toolbar">
+  <label><input type="checkbox" id="kai-only" checked> Kai only</label>
+  <span id="running"></span>
+  <span id="live" class="muted"></span>
+</div>
 <table>
   <thead><tr><th>Time</th><th>Agent</th><th>Event</th><th>Name</th><th>Package</th><th>Detail</th></tr></thead>
   <tbody id="rows"></tbody>
@@ -40,11 +46,18 @@ const LABELS = {
   'agent.failed': 'Agent failed',
 };
 
-function cell(text, className) {
-  const td = document.createElement('td');
-  td.textContent = text ?? '';
-  if (className) td.className = className;
-  return td;
+const state = {records: [], lastSeq: 0};
+
+function element(tag, text, className) {
+  const node = document.createElement(tag);
+  if (text != null) node.textContent = text;
+  if (className) node.className = className;
+  return node;
+}
+
+function elapsed(time) {
+  const minutes = Math.max(0, Math.round((Date.now() - new Date(time)) / 60000));
+  return minutes < 60 ? minutes + 'm' : Math.round(minutes / 60) + 'h';
 }
 
 function detail(record) {
@@ -56,65 +69,80 @@ function detail(record) {
   return parts.join(' · ');
 }
 
-// Skills name the agent that loaded them; session and agent rows have no actor.
-function actor(record, agentNames) {
-  if (record.kind !== 'skill.loaded') return '';
-  if (!record.agentId) return 'main';
-  return agentNames.get(record.agentId) ?? 'agent ' + record.agentId.slice(0, 8);
+function agentNames() {
+  return new Map(state.records
+    .filter(record => record.kind === 'agent.started')
+    .map(record => [record.agentId, record.name]));
 }
 
-function render({session, records}) {
-  if (!session) {
-    document.getElementById('summary').textContent = 'Waiting for the next Copilot session…';
-    return 'waiting';
+// An agent stays visible under "Kai only" when it loaded a Kai skill.
+function visibleRecords() {
+  if (!document.getElementById('kai-only').checked) return state.records;
+  const kaiAgents = new Set(state.records
+    .filter(record => record.kai && record.kind === 'skill.loaded' && record.agentId)
+    .map(record => record.agentId));
+  return state.records.filter(record => record.kai
+    || (record.kind.startsWith('agent.') && kaiAgents.has(record.agentId)));
+}
+
+function actor(record, names) {
+  if (record.kind !== 'skill.loaded') return '';
+  if (!record.agentId) return 'main';
+  return names.get(record.agentId) ?? 'agent ' + record.agentId.slice(0, 8);
+}
+
+function renderRows() {
+  const names = agentNames();
+  const rows = document.getElementById('rows');
+  rows.replaceChildren();
+  for (const record of visibleRecords()) {
+    const row = document.createElement('tr');
+    const nested = record.kind === 'skill.loaded' && record.agentId;
+    row.append(
+      element('td', new Date(record.time).toLocaleTimeString()),
+      element('td', actor(record, names), nested ? 'nested' : ''),
+      element('td', LABELS[record.kind] ?? record.kind, 'kind-' + record.kind.split('.')[0]),
+      element('td', record.name),
+      element('td', record.pack, 'muted'),
+      element('td', detail(record), 'muted'),
+    );
+    rows.append(row);
   }
-  for (const record of records) {
-    if (record.kind === 'agent.started') agentNames.set(record.agentId, record.name);
-  }
+}
+
+function renderSummary(session) {
   document.getElementById('summary').textContent = [
     session.repository ?? 'no repository',
     session.branch,
     'session ' + session.id.slice(0, 8),
     session.status,
   ].filter(Boolean).join(' · ');
-  const rows = document.getElementById('rows');
-  for (const record of records) {
-    const row = document.createElement('tr');
-    const group = record.kind.split('.')[0];
-    const nested = record.kind === 'skill.loaded' && record.agentId;
-    row.append(
-      cell(new Date(record.time).toLocaleTimeString()),
-      cell(actor(record, agentNames), nested ? 'nested' : ''),
-      cell(LABELS[record.kind] ?? record.kind, 'kind-' + group),
-      cell(record.name),
-      cell(record.pack, 'muted'),
-      cell(detail(record), 'muted'),
-    );
-    rows.append(row);
-    lastSeq = record.seq;
-  }
-  const live = document.getElementById('live');
-  live.textContent = session.status === 'ended'
+  document.getElementById('running').replaceChildren(...session.running.map(agent =>
+    element('span', '● ' + agent.name + ' · ' + elapsed(agent.startedAt), 'running')));
+  document.getElementById('live').textContent = session.status === 'ended'
     ? 'Session ended'
     : 'Live · updated ' + new Date().toLocaleTimeString();
-  return session.status;
 }
-
-const agentNames = new Map();
-let lastSeq = 0;
 
 async function poll() {
   try {
-    const response = await fetch('/api/session?since=' + lastSeq + '&token=' + encodeURIComponent(token));
+    const response = await fetch('/api/session?since=' + state.lastSeq + '&token=' + encodeURIComponent(token));
     if (!response.ok) throw new Error(response.status);
-    const status = render(await response.json());
-    if (status === 'ended') return;
+    const {session, records} = await response.json();
+    if (records.length) {
+      state.records.push(...records);
+      state.lastSeq = records[records.length - 1].seq;
+      renderRows();
+    }
+    renderSummary(session);
+    if (session.status === 'ended') return;
   } catch (error) {
     document.getElementById('live').textContent = 'Not updating: ' + error.message;
   }
   setTimeout(poll, 2000);
 }
 
+document.getElementById('kai-only').onchange = renderRows;
 poll();
 </script>
 </body>

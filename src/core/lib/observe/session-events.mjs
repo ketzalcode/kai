@@ -112,8 +112,9 @@ export function projectLines(text, {kaiOnly = true} = {}) {
     }
     const record = toRecord(event);
     if (!record) continue;
-    if (kaiOnly && !isKaiRecord(record)) continue;
-    records.push(record);
+    const kai = isKaiRecord(record);
+    if (kaiOnly && !kai) continue;
+    records.push({...record, kai});
   }
   return {records, unreadableLines};
 }

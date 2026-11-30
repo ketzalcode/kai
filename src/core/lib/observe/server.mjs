@@ -1,12 +1,20 @@
-// Local, read-only observation server. It binds to 127.0.0.1, answers GET
-// requests that carry the per-launch token, and serves one page plus the
-// observation records of one session.
+// Local, read-only observation server for one session. It binds to
+// 127.0.0.1, answers GET requests that carry the per-launch token, and serves
+// one page plus the session's observation records.
 
 import {randomBytes} from 'node:crypto';
 import {createServer} from 'node:http';
 import {PAGE} from './page.mjs';
 import {createSessionCache} from './session-cache.mjs';
-import {listSessionIds} from './session-events.mjs';
+
+function runningAgents(records) {
+  const running = new Map();
+  for (const record of records) {
+    if (record.kind === 'agent.started') running.set(record.agentId, record);
+    if (record.kind === 'agent.completed' || record.kind === 'agent.failed') running.delete(record.agentId);
+  }
+  return [...running.values()].map(record => ({name: record.name, pack: record.pack, startedAt: record.time}));
+}
 
 export function sessionSummary(sessionId, records) {
   const started = records.find(record => record.kind === 'session.started');
@@ -18,6 +26,7 @@ export function sessionSummary(sessionId, records) {
     copilotVersion: started?.copilotVersion ?? null,
     startedAt: started?.time ?? null,
     status: ended ? 'ended' : 'open',
+    running: ended ? [] : runningAgents(records),
   };
 }
 
@@ -30,19 +39,9 @@ function send(response, status, contentType, body) {
   response.end(body);
 }
 
-// Without a `sessionId`, the server waits for the first session that starts
-// after it does.
-export function startObserveServer({stateDir, sessionId = null, kaiOnly = true, port = 0}) {
+export function startObserveServer({stateDir, sessionId, port = 0}) {
   const token = randomBytes(16).toString('hex');
-  const existingSessions = new Set(listSessionIds(stateDir));
-  let cache = sessionId ? createSessionCache({stateDir, sessionId, kaiOnly}) : null;
-
-  function activeCache() {
-    if (cache) return cache;
-    const next = listSessionIds(stateDir).find(id => !existingSessions.has(id));
-    if (next) cache = createSessionCache({stateDir, sessionId: next, kaiOnly});
-    return cache;
-  }
+  const cache = createSessionCache({stateDir, sessionId, kaiOnly: false});
 
   const server = createServer((request, response) => {
     const boundPort = server.address().port;
@@ -55,11 +54,9 @@ export function startObserveServer({stateDir, sessionId = null, kaiOnly = true, 
 
     if (url.pathname === '/') return send(response, 200, 'text/html; charset=utf-8', PAGE);
     if (url.pathname === '/api/session') {
-      const active = activeCache();
-      if (!active) return send(response, 200, 'application/json', JSON.stringify({session: null, records: []}));
       const since = Number(url.searchParams.get('since') ?? 0) || 0;
-      const records = active.since(since);
-      const body = JSON.stringify({session: sessionSummary(active.sessionId, active.records()), records});
+      const records = cache.since(since);
+      const body = JSON.stringify({session: sessionSummary(sessionId, cache.records()), records});
       return send(response, 200, 'application/json', body);
     }
     return send(response, 404, 'text/plain', 'not found');
