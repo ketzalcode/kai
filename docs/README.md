@@ -9,6 +9,7 @@ The active documentation describes only the current system.
 | [Architecture](architecture.md) | Five-package topology, authority map, build boundary, consumer runtime, assets, and host capabilities |
 | [Workspaces](workspaces.md) | Current schema 6, onboarding, re-onboarding, private paths, split runtimes, publication, and coordination |
 | [Development process](development-process.md) | Fast-ship profile, validation levels, nightly checks, version/build workflow, and Monday releases |
+| [Session observation](session-observation.md) | Local read-only page showing the Kai skills and agents a Copilot session used |
 | [Plugin structure](reference/plugin-structure.md) | Repository layout, contributor authoring rules, build mechanics, and semantic versioning |
 | [Agents & skills](reference/agents-and-skills.md) | Generated catalog of the active five-package surface |
 

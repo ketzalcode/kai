@@ -9177,6 +9177,407 @@ async function execute({ verb, options: options2, body, host, cwd, env }) {
   }
 }
 
+// src/core/lib/observe/instance-lock.mjs
+import { existsSync as existsSync12, mkdirSync as mkdirSync4, readFileSync as readFileSync6, rmSync, writeFileSync as writeFileSync3 } from "node:fs";
+import { dirname as dirname10, join as join12 } from "node:path";
+function observerLockPath(env = process.env) {
+  return join12(defaultKaiHome(env), "observe.lock");
+}
+function isAlive(pid) {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return error.code === "EPERM";
+  }
+}
+function runningObserver(path2) {
+  if (!existsSync12(path2)) return null;
+  try {
+    const lock = JSON.parse(readFileSync6(path2, "utf8"));
+    return Number.isInteger(lock.pid) && isAlive(lock.pid) ? lock : null;
+  } catch {
+    return null;
+  }
+}
+function claimObserverLock(path2, details) {
+  mkdirSync4(dirname10(path2), { recursive: true });
+  writeFileSync3(path2, `${JSON.stringify({ pid: process.pid, ...details })}
+`);
+  const release = () => {
+    const current = runningObserver(path2);
+    if (current?.pid === process.pid) rmSync(path2, { force: true });
+  };
+  process.once("exit", release);
+  for (const signal of ["SIGINT", "SIGTERM"]) {
+    process.once(signal, () => {
+      release();
+      process.exit(0);
+    });
+  }
+}
+
+// src/core/lib/observe/page.mjs
+var PAGE = `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Kai session observation</title>
+<style>
+  body { font: 14px system-ui, sans-serif; margin: 24px; color: #1f2328; }
+  h1 { font-size: 20px; margin: 0 0 4px; }
+  .toolbar { display: flex; gap: 16px; align-items: center; margin-top: 12px; }
+  .running { display: inline-block; padding: 2px 10px; border-radius: 12px; background: #ddf4ff; color: #0969da; margin-right: 6px; }
+  table { border-collapse: collapse; width: 100%; margin-top: 16px; }
+  th, td { text-align: left; padding: 6px 10px; border-bottom: 1px solid #d0d7de; }
+  th { font-weight: 600; background: #f6f8fa; }
+  .muted { color: #656d76; }
+  .kind-skill { color: #0969da; }
+  .kind-agent { color: #8250df; }
+  .kind-session { color: #656d76; }
+  .nested { padding-left: 28px; }
+  footer { margin-top: 16px; font-size: 12px; color: #656d76; }
+</style>
+</head>
+<body>
+<h1>Kai session</h1>
+<div id="summary" class="muted">Loading\u2026</div>
+<div class="toolbar">
+  <label><input type="checkbox" id="kai-only" checked> Kai only</label>
+  <span id="running"></span>
+  <span id="live" class="muted"></span>
+</div>
+<table>
+  <thead><tr><th>Time</th><th>Agent</th><th>Event</th><th>Name</th><th>Package</th><th>Detail</th></tr></thead>
+  <tbody id="rows"></tbody>
+</table>
+<footer>Source: Copilot session log, read-only. The host does not document this format. Not shown does not mean it did not run.</footer>
+<script>
+const token = new URLSearchParams(location.search).get('token');
+const LABELS = {
+  'session.started': 'Session started',
+  'session.ended': 'Session ended',
+  'session.resumed': 'Session resumed',
+  'skill.loaded': 'Skill loaded',
+  'agent.started': 'Agent started',
+  'agent.completed': 'Agent completed',
+  'agent.failed': 'Agent failed',
+};
+
+const state = {records: [], lastSeq: 0};
+
+function element(tag, text, className) {
+  const node = document.createElement(tag);
+  if (text != null) node.textContent = text;
+  if (className) node.className = className;
+  return node;
+}
+
+function elapsed(time) {
+  const minutes = Math.max(0, Math.round((Date.now() - new Date(time)) / 60000));
+  return minutes < 60 ? minutes + 'm' : Math.round(minutes / 60) + 'h';
+}
+
+function detail(record) {
+  const parts = [];
+  if (record.model) parts.push(record.model);
+  if (record.durationMs != null) parts.push((record.durationMs / 1000).toFixed(1) + ' s');
+  if (record.toolCalls != null) parts.push(record.toolCalls + ' tool calls');
+  if (record.copilotVersion) parts.push('Copilot ' + record.copilotVersion);
+  return parts.join(' \xB7 ');
+}
+
+function agentNames() {
+  return new Map(state.records
+    .filter(record => record.kind === 'agent.started')
+    .map(record => [record.agentId, record.name]));
+}
+
+// An agent stays visible under "Kai only" when it loaded a Kai skill.
+function visibleRecords() {
+  if (!document.getElementById('kai-only').checked) return state.records;
+  const kaiAgents = new Set(state.records
+    .filter(record => record.kai && record.kind === 'skill.loaded' && record.agentId)
+    .map(record => record.agentId));
+  return state.records.filter(record => record.kai
+    || (record.kind.startsWith('agent.') && kaiAgents.has(record.agentId)));
+}
+
+function actor(record, names) {
+  if (record.kind !== 'skill.loaded') return '';
+  if (!record.agentId) return 'main';
+  return names.get(record.agentId) ?? 'agent ' + record.agentId.slice(0, 8);
+}
+
+function renderRows() {
+  const names = agentNames();
+  const rows = document.getElementById('rows');
+  rows.replaceChildren();
+  for (const record of visibleRecords()) {
+    const row = document.createElement('tr');
+    const nested = record.kind === 'skill.loaded' && record.agentId;
+    row.append(
+      element('td', new Date(record.time).toLocaleTimeString()),
+      element('td', actor(record, names), nested ? 'nested' : ''),
+      element('td', LABELS[record.kind] ?? record.kind, 'kind-' + record.kind.split('.')[0]),
+      element('td', record.name),
+      element('td', record.pack, 'muted'),
+      element('td', detail(record), 'muted'),
+    );
+    rows.append(row);
+  }
+}
+
+function renderSummary(session) {
+  document.getElementById('summary').textContent = [
+    session.repository ?? 'no repository',
+    session.branch,
+    'session ' + session.id.slice(0, 8),
+    session.status,
+  ].filter(Boolean).join(' \xB7 ');
+  document.getElementById('running').replaceChildren(...session.running.map(agent =>
+    element('span', '\u25CF ' + agent.name + ' \xB7 ' + elapsed(agent.startedAt), 'running')));
+  document.getElementById('live').textContent = session.status === 'ended'
+    ? 'Session ended'
+    : 'Live \xB7 updated ' + new Date().toLocaleTimeString();
+}
+
+async function poll() {
+  try {
+    const response = await fetch('/api/session?since=' + state.lastSeq + '&token=' + encodeURIComponent(token));
+    if (!response.ok) throw new Error(response.status);
+    const {session, records} = await response.json();
+    if (records.length) {
+      state.records.push(...records);
+      state.lastSeq = records[records.length - 1].seq;
+      renderRows();
+    }
+    renderSummary(session);
+    if (session.status === 'ended') return;
+  } catch (error) {
+    document.getElementById('live').textContent = 'Not updating: ' + error.message;
+  }
+  setTimeout(poll, 2000);
+}
+
+document.getElementById('kai-only').onchange = renderRows;
+poll();
+</script>
+</body>
+</html>
+`;
+
+// src/core/lib/observe/server.mjs
+import { randomBytes as randomBytes2 } from "node:crypto";
+import { createServer } from "node:http";
+
+// src/core/lib/observe/session-cache.mjs
+import { closeSync as closeSync4, fstatSync as fstatSync3, openSync as openSync4, readSync as readSync2 } from "node:fs";
+
+// src/core/lib/observe/session-events.mjs
+import { existsSync as existsSync13, readdirSync as readdirSync2, readFileSync as readFileSync7, statSync as statSync3 } from "node:fs";
+import { homedir as homedir2 } from "node:os";
+import { join as join13 } from "node:path";
+var LOCAL_SKILL_ROOTS = /* @__PURE__ */ new Set([".copilot", ".agents", ".github", ".claude"]);
+function defaultSessionStateDir() {
+  return join13(homedir2(), ".copilot", "session-state");
+}
+function sessionLogPath(stateDir, sessionId) {
+  return join13(stateDir, sessionId, "events.jsonl");
+}
+function listSessionIds(stateDir) {
+  if (!existsSync13(stateDir)) return [];
+  return readdirSync2(stateDir, { withFileTypes: true }).filter((entry) => entry.isDirectory()).map((entry) => entry.name).filter((id) => existsSync13(sessionLogPath(stateDir, id)));
+}
+function latestSessionId(stateDir) {
+  const sessions = listSessionIds(stateDir).map((id) => ({ id, modified: statSync3(sessionLogPath(stateDir, id)).mtimeMs })).sort((a, b) => b.modified - a.modified);
+  return sessions[0]?.id ?? null;
+}
+function packFromSkillPath(path2) {
+  if (typeof path2 !== "string") return null;
+  const parts = path2.split(/[\\/]/);
+  const skillsIndex = parts.lastIndexOf("skills");
+  if (skillsIndex < 1) return null;
+  const owner = parts[skillsIndex - 1];
+  return LOCAL_SKILL_ROOTS.has(owner) ? null : owner;
+}
+function agentIdentity(agentName) {
+  if (typeof agentName !== "string") return { name: null, pack: null };
+  const separator = agentName.indexOf(":");
+  if (separator < 0) return { name: agentName, pack: null };
+  return { name: agentName.slice(separator + 1), pack: agentName.slice(0, separator) };
+}
+function isKaiRecord(record2) {
+  if (record2.kind.startsWith("session.")) return true;
+  return typeof record2.pack === "string" && record2.pack.startsWith("kai-");
+}
+function agentRecord(kind, data) {
+  const finished = kind !== "agent.started";
+  return {
+    kind,
+    ...agentIdentity(data.agentName),
+    model: data.model ?? null,
+    ...finished ? { durationMs: data.durationMs ?? null, toolCalls: data.totalToolCalls ?? null } : {}
+  };
+}
+function toRecord(event) {
+  const data = event.data ?? {};
+  const base = { id: event.id ?? null, time: event.timestamp ?? null, agentId: event.agentId ?? null };
+  switch (event.type) {
+    case "session.start":
+      return {
+        ...base,
+        kind: "session.started",
+        repository: data.context?.repository ?? null,
+        branch: data.context?.branch ?? null,
+        copilotVersion: data.copilotVersion ?? null
+      };
+    case "session.shutdown":
+      return { ...base, kind: "session.ended" };
+    case "session.resume":
+      return { ...base, kind: "session.resumed" };
+    case "skill.invoked":
+      return { ...base, kind: "skill.loaded", name: data.name ?? null, pack: packFromSkillPath(data.path) };
+    case "subagent.started":
+      return { ...base, ...agentRecord("agent.started", data) };
+    case "subagent.completed":
+      return { ...base, ...agentRecord("agent.completed", data) };
+    case "subagent.failed":
+      return { ...base, ...agentRecord("agent.failed", data) };
+    default:
+      return null;
+  }
+}
+function projectLines(text2, { kaiOnly = true } = {}) {
+  const records2 = [];
+  let unreadableLines = 0;
+  for (const line of text2.split(/\r?\n/)) {
+    if (line.trim() === "") continue;
+    let event;
+    try {
+      event = JSON.parse(line);
+    } catch {
+      unreadableLines += 1;
+      continue;
+    }
+    const record2 = toRecord(event);
+    if (!record2) continue;
+    const kai = isKaiRecord(record2);
+    if (kaiOnly && !kai) continue;
+    records2.push({ ...record2, kai });
+  }
+  return { records: records2, unreadableLines };
+}
+function parseSessionLog(text2, { sessionId = null, kaiOnly = true } = {}) {
+  const projected = projectLines(text2, { kaiOnly });
+  const records2 = projected.records.map((record2, index) => ({ seq: index + 1, sessionId, ...record2 }));
+  return { sessionId, records: records2, unreadableLines: projected.unreadableLines };
+}
+function readSessionRecords(stateDir, sessionId, options2 = {}) {
+  const text2 = readFileSync7(sessionLogPath(stateDir, sessionId), "utf8");
+  return parseSessionLog(text2, { ...options2, sessionId });
+}
+
+// src/core/lib/observe/session-cache.mjs
+var NEWLINE = 10;
+function createSessionCache({ stateDir, sessionId, kaiOnly = true }) {
+  const path2 = sessionLogPath(stateDir, sessionId);
+  const records2 = [];
+  let offset = 0;
+  function readAppendedText() {
+    const fd = openSync4(path2, "r");
+    try {
+      const size = fstatSync3(fd).size;
+      if (size <= offset) return "";
+      const buffer = Buffer.alloc(size - offset);
+      readSync2(fd, buffer, 0, buffer.length, offset);
+      const lastNewline = buffer.lastIndexOf(NEWLINE);
+      if (lastNewline < 0) return "";
+      offset += lastNewline + 1;
+      return buffer.subarray(0, lastNewline + 1).toString("utf8");
+    } finally {
+      closeSync4(fd);
+    }
+  }
+  function refresh() {
+    const text2 = readAppendedText();
+    for (const record2 of projectLines(text2, { kaiOnly }).records) {
+      records2.push({ seq: records2.length + 1, sessionId, ...record2 });
+    }
+  }
+  return {
+    sessionId,
+    records() {
+      refresh();
+      return records2;
+    },
+    since(seq) {
+      refresh();
+      return records2.filter((record2) => record2.seq > seq);
+    }
+  };
+}
+
+// src/core/lib/observe/server.mjs
+function runningAgents(records2) {
+  const running = /* @__PURE__ */ new Map();
+  for (const record2 of records2) {
+    if (record2.kind === "agent.started") running.set(record2.agentId, record2);
+    if (record2.kind === "agent.completed" || record2.kind === "agent.failed") running.delete(record2.agentId);
+  }
+  return [...running.values()].map((record2) => ({ name: record2.name, pack: record2.pack, startedAt: record2.time }));
+}
+function sessionSummary(sessionId, records2) {
+  const started = records2.find((record2) => record2.kind === "session.started");
+  const lifecycle = records2.filter((record2) => record2.kind.startsWith("session."));
+  const ended = lifecycle.at(-1)?.kind === "session.ended";
+  return {
+    id: sessionId,
+    repository: started?.repository ?? null,
+    branch: started?.branch ?? null,
+    copilotVersion: started?.copilotVersion ?? null,
+    startedAt: started?.time ?? null,
+    status: ended ? "ended" : "open",
+    running: ended ? [] : runningAgents(records2)
+  };
+}
+function send(response, status, contentType, body) {
+  response.writeHead(status, {
+    "content-type": contentType,
+    "cache-control": "no-store",
+    "x-content-type-options": "nosniff"
+  });
+  response.end(body);
+}
+function startObserveServer({ stateDir, sessionId, port = 0 }) {
+  const token = randomBytes2(16).toString("hex");
+  const cache = createSessionCache({ stateDir, sessionId, kaiOnly: false });
+  const server = createServer((request, response) => {
+    const boundPort = server.address().port;
+    const allowedHosts = /* @__PURE__ */ new Set([`127.0.0.1:${boundPort}`, `localhost:${boundPort}`]);
+    if (request.method !== "GET") return send(response, 405, "text/plain", "GET only");
+    if (!allowedHosts.has(request.headers.host)) return send(response, 403, "text/plain", "forbidden");
+    const url = new URL(request.url, `http://${request.headers.host}`);
+    if (url.searchParams.get("token") !== token) return send(response, 403, "text/plain", "forbidden");
+    if (url.pathname === "/") return send(response, 200, "text/html; charset=utf-8", PAGE);
+    if (url.pathname === "/api/session") {
+      const since = Number(url.searchParams.get("since") ?? 0) || 0;
+      const all = cache.records();
+      const records2 = all.filter((record2) => record2.seq > since);
+      const body = JSON.stringify({ session: sessionSummary(sessionId, all), records: records2 });
+      return send(response, 200, "application/json", body);
+    }
+    return send(response, 404, "text/plain", "not found");
+  });
+  return new Promise((resolve6, reject) => {
+    server.once("error", reject);
+    server.listen(port, "127.0.0.1", () => {
+      const url = `http://127.0.0.1:${server.address().port}/?token=${token}`;
+      resolve6({ server, url });
+    });
+  });
+}
+
 // src/core/lib/coordination-runtime/contract-primitives.mjs
 import { createHash as createHash7 } from "node:crypto";
 var SUBJECT_KINDS = /* @__PURE__ */ new Set(["git", "sha256", "bundle-sha256"]);
@@ -9355,6 +9756,14 @@ export {
   readSnapshot,
   taskStatus,
   cli_exports,
+  observerLockPath,
+  runningObserver,
+  claimObserverLock,
+  defaultSessionStateDir,
+  sessionLogPath,
+  latestSessionId,
+  readSessionRecords,
+  startObserveServer,
   exactPath,
   inspectPrivateLanes,
   pathHasLink,
