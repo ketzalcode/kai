@@ -9257,6 +9257,7 @@ const token = new URLSearchParams(location.search).get('token');
 const LABELS = {
   'session.started': 'Session started',
   'session.ended': 'Session ended',
+  'session.resumed': 'Session resumed',
   'skill.loaded': 'Skill loaded',
   'agent.started': 'Agent started',
   'agent.completed': 'Agent completed',
@@ -9433,6 +9434,8 @@ function toRecord(event) {
       };
     case "session.shutdown":
       return { ...base, kind: "session.ended" };
+    case "session.resume":
+      return { ...base, kind: "session.resumed" };
     case "skill.invoked":
       return { ...base, kind: "skill.loaded", name: data.name ?? null, pack: packFromSkillPath(data.path) };
     case "subagent.started":
@@ -9526,7 +9529,8 @@ function runningAgents(records2) {
 }
 function sessionSummary(sessionId, records2) {
   const started = records2.find((record2) => record2.kind === "session.started");
-  const ended = records2.some((record2) => record2.kind === "session.ended");
+  const lifecycle = records2.filter((record2) => record2.kind.startsWith("session."));
+  const ended = lifecycle.at(-1)?.kind === "session.ended";
   return {
     id: sessionId,
     repository: started?.repository ?? null,
@@ -9558,8 +9562,9 @@ function startObserveServer({ stateDir, sessionId, port = 0 }) {
     if (url.pathname === "/") return send(response, 200, "text/html; charset=utf-8", PAGE);
     if (url.pathname === "/api/session") {
       const since = Number(url.searchParams.get("since") ?? 0) || 0;
-      const records2 = cache.since(since);
-      const body = JSON.stringify({ session: sessionSummary(sessionId, cache.records()), records: records2 });
+      const all = cache.records();
+      const records2 = all.filter((record2) => record2.seq > since);
+      const body = JSON.stringify({ session: sessionSummary(sessionId, all), records: records2 });
       return send(response, 200, "application/json", body);
     }
     return send(response, 404, "text/plain", "not found");
@@ -9755,6 +9760,7 @@ export {
   runningObserver,
   claimObserverLock,
   defaultSessionStateDir,
+  sessionLogPath,
   latestSessionId,
   readSessionRecords,
   startObserveServer,

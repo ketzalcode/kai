@@ -85,6 +85,8 @@ export function toRecord(event) {
       };
     case 'session.shutdown':
       return {...base, kind: 'session.ended'};
+    case 'session.resume':
+      return {...base, kind: 'session.resumed'};
     case 'skill.invoked':
       return {...base, kind: 'skill.loaded', name: data.name ?? null, pack: packFromSkillPath(data.path)};
     case 'subagent.started':

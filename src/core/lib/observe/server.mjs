@@ -18,7 +18,8 @@ function runningAgents(records) {
 
 export function sessionSummary(sessionId, records) {
   const started = records.find(record => record.kind === 'session.started');
-  const ended = records.some(record => record.kind === 'session.ended');
+  const lifecycle = records.filter(record => record.kind.startsWith('session.'));
+  const ended = lifecycle.at(-1)?.kind === 'session.ended';
   return {
     id: sessionId,
     repository: started?.repository ?? null,
@@ -55,8 +56,9 @@ export function startObserveServer({stateDir, sessionId, port = 0}) {
     if (url.pathname === '/') return send(response, 200, 'text/html; charset=utf-8', PAGE);
     if (url.pathname === '/api/session') {
       const since = Number(url.searchParams.get('since') ?? 0) || 0;
-      const records = cache.since(since);
-      const body = JSON.stringify({session: sessionSummary(sessionId, cache.records()), records});
+      const all = cache.records();
+      const records = all.filter(record => record.seq > since);
+      const body = JSON.stringify({session: sessionSummary(sessionId, all), records});
       return send(response, 200, 'application/json', body);
     }
     return send(response, 404, 'text/plain', 'not found');

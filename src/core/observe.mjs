@@ -10,12 +10,14 @@
 // the most recently active session. `--print` writes one observation record
 // per line instead; `--all` includes non-Kai skills and agents by name only.
 
+import {existsSync} from 'node:fs';
 import {claimObserverLock, observerLockPath, runningObserver} from './lib/observe/instance-lock.mjs';
 import {startObserveServer} from './lib/observe/server.mjs';
 import {
   defaultSessionStateDir,
   latestSessionId,
   readSessionRecords,
+  sessionLogPath,
 } from './lib/observe/session-events.mjs';
 
 const USAGE = [
@@ -60,6 +62,10 @@ async function main(argv) {
   const sessionId = option(argv, '--session') ?? latestSessionId(stateDir);
   if (!sessionId) {
     console.error(`no session log found under ${stateDir}`);
+    return 1;
+  }
+  if (!existsSync(sessionLogPath(stateDir, sessionId))) {
+    console.error(`no session log for session ${sessionId} under ${stateDir}`);
     return 1;
   }
   if (argv.includes('--print')) {

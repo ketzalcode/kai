@@ -40,6 +40,7 @@ const token = new URLSearchParams(location.search).get('token');
 const LABELS = {
   'session.started': 'Session started',
   'session.ended': 'Session ended',
+  'session.resumed': 'Session resumed',
   'skill.loaded': 'Skill loaded',
   'agent.started': 'Agent started',
   'agent.completed': 'Agent completed',

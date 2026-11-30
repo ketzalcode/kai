@@ -24,7 +24,7 @@ current one when started from inside Copilot.
 
 | Record | Shown as |
 | --- | --- |
-| `session.started` / `session.ended` | Session boundary, repository, branch, Copilot version |
+| `session.started` / `session.resumed` / `session.ended` | Session boundary, repository, branch, Copilot version |
 | `skill.loaded` | Skill name and package, under the agent that loaded it |
 | `agent.started` / `agent.completed` / `agent.failed` | Agent name, model, duration, tool calls; running agents appear as a pill |
 

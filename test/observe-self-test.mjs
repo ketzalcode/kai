@@ -5,6 +5,7 @@ import {join} from 'node:path';
 import test from 'node:test';
 import {createSessionCache} from '../src/core/lib/observe/session-cache.mjs';
 import {parseSessionLog} from '../src/core/lib/observe/session-events.mjs';
+import {sessionSummary} from '../src/core/lib/observe/server.mjs';
 
 const line = event => JSON.stringify(event);
 const log = [
@@ -35,6 +36,18 @@ test('--all keeps non-Kai skills by name only', () => {
   const {records} = parseSessionLog(log, {kaiOnly: false});
   const personal = records.find(record => record.name === 'personal-notes');
   assert.deepEqual([personal.kind, personal.pack], ['skill.loaded', null]);
+});
+
+test('a resumed session is open again and reports its running agents', () => {
+  const resumed = [
+    line({type: 'session.start', id: 'r1', timestamp: 't1', data: {}}),
+    line({type: 'session.shutdown', id: 'r2', timestamp: 't2', data: {}}),
+    line({type: 'session.resume', id: 'r3', timestamp: 't3', data: {}}),
+    line({type: 'subagent.started', id: 'r4', timestamp: 't4', agentId: 'a1', data: {agentName: 'kai-engineering:eng-builder-backend'}}),
+  ].join('\n');
+  const summary = sessionSummary('s1', parseSessionLog(resumed).records);
+  assert.equal(summary.status, 'open');
+  assert.deepEqual(summary.running.map(agent => agent.name), ['eng-builder-backend']);
 });
 
 test('the session cache returns only records appended since a sequence number', t => {

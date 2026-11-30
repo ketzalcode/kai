@@ -7,10 +7,12 @@ import {
   observerLockPath,
   readSessionRecords,
   runningObserver,
+  sessionLogPath,
   startObserveServer
 } from "./runtime-core.mjs";
 
 // src/core/observe.mjs
+import { existsSync } from "node:fs";
 var USAGE = [
   "usage: observe.mjs [--session <id>] [--port <n>] [--state-dir <dir>]",
   "       observe.mjs --print [--session <id>] [--all] [--state-dir <dir>]"
@@ -49,6 +51,10 @@ async function main(argv) {
   const sessionId = option(argv, "--session") ?? latestSessionId(stateDir);
   if (!sessionId) {
     console.error(`no session log found under ${stateDir}`);
+    return 1;
+  }
+  if (!existsSync(sessionLogPath(stateDir, sessionId))) {
+    console.error(`no session log for session ${sessionId} under ${stateDir}`);
     return 1;
   }
   if (argv.includes("--print")) {
