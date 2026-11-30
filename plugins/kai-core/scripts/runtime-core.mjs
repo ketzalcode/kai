@@ -9177,6 +9177,109 @@ async function execute({ verb, options: options2, body, host, cwd, env }) {
   }
 }
 
+// src/core/lib/observe/page.mjs
+var PAGE = `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Kai session observation</title>
+<style>
+  body { font: 14px system-ui, sans-serif; margin: 24px; color: #1f2328; }
+  h1 { font-size: 20px; margin: 0 0 4px; }
+  table { border-collapse: collapse; width: 100%; margin-top: 16px; }
+  th, td { text-align: left; padding: 6px 10px; border-bottom: 1px solid #d0d7de; }
+  th { font-weight: 600; background: #f6f8fa; }
+  .muted { color: #656d76; }
+  .kind-skill { color: #0969da; }
+  .kind-agent { color: #8250df; }
+  .kind-session { color: #656d76; }
+  .nested { padding-left: 24px; }
+  footer { margin-top: 16px; font-size: 12px; color: #656d76; }
+</style>
+</head>
+<body>
+<h1>Kai session</h1>
+<div id="summary" class="muted">Loading\u2026</div>
+<table>
+  <thead><tr><th>Time</th><th>Agent</th><th>Event</th><th>Name</th><th>Package</th><th>Detail</th></tr></thead>
+  <tbody id="rows"></tbody>
+</table>
+<footer>Source: Copilot session log, read-only. The host does not document this format. Not shown does not mean it did not run.</footer>
+<script>
+const token = new URLSearchParams(location.search).get('token');
+const LABELS = {
+  'session.started': 'Session started',
+  'session.ended': 'Session ended',
+  'skill.loaded': 'Skill loaded',
+  'agent.started': 'Agent started',
+  'agent.completed': 'Agent completed',
+  'agent.failed': 'Agent failed',
+};
+
+function cell(text, className) {
+  const td = document.createElement('td');
+  td.textContent = text ?? '';
+  if (className) td.className = className;
+  return td;
+}
+
+function detail(record) {
+  const parts = [];
+  if (record.model) parts.push(record.model);
+  if (record.durationMs != null) parts.push((record.durationMs / 1000).toFixed(1) + ' s');
+  if (record.toolCalls != null) parts.push(record.toolCalls + ' tool calls');
+  if (record.copilotVersion) parts.push('Copilot ' + record.copilotVersion);
+  return parts.join(' \xB7 ');
+}
+
+// Skills name the agent that loaded them; session and agent rows have no actor.
+function actor(record, agentNames) {
+  if (record.kind !== 'skill.loaded') return '';
+  if (!record.agentId) return 'main';
+  return agentNames.get(record.agentId) ?? 'agent ' + record.agentId.slice(0, 8);
+}
+
+function render({session, records}) {
+  const agentNames = new Map(records
+    .filter(record => record.kind === 'agent.started')
+    .map(record => [record.agentId, record.name]));
+  document.getElementById('summary').textContent = [
+    session.repository ?? 'no repository',
+    session.branch,
+    'session ' + session.id.slice(0, 8),
+    session.status,
+  ].filter(Boolean).join(' \xB7 ');
+  const rows = document.getElementById('rows');
+  rows.replaceChildren();
+  for (const record of records) {
+    const row = document.createElement('tr');
+    const group = record.kind.split('.')[0];
+    const nested = record.kind === 'skill.loaded' && record.agentId;
+    row.append(
+      cell(new Date(record.time).toLocaleTimeString()),
+      cell(actor(record, agentNames), nested ? 'nested' : ''),
+      cell(LABELS[record.kind] ?? record.kind, 'kind-' + group),
+      cell(record.name),
+      cell(record.pack, 'muted'),
+      cell(detail(record), 'muted'),
+    );
+    rows.append(row);
+  }
+}
+
+fetch('/api/session?token=' + encodeURIComponent(token))
+  .then(response => response.ok ? response.json() : Promise.reject(new Error(response.status)))
+  .then(render)
+  .catch(error => { document.getElementById('summary').textContent = 'Could not load: ' + error.message; });
+</script>
+</body>
+</html>
+`;
+
+// src/core/lib/observe/server.mjs
+import { randomBytes as randomBytes2 } from "node:crypto";
+import { createServer } from "node:http";
+
 // src/core/lib/observe/session-events.mjs
 import { existsSync as existsSync12, readdirSync as readdirSync2, readFileSync as readFileSync6, statSync as statSync3 } from "node:fs";
 import { homedir as homedir2 } from "node:os";
@@ -9268,6 +9371,53 @@ function parseSessionLog(text2, { sessionId = null, kaiOnly = true } = {}) {
 function readSessionRecords(stateDir, sessionId, options2 = {}) {
   const text2 = readFileSync6(sessionLogPath(stateDir, sessionId), "utf8");
   return parseSessionLog(text2, { ...options2, sessionId });
+}
+
+// src/core/lib/observe/server.mjs
+function sessionSummary(sessionId, records2) {
+  const started = records2.find((record2) => record2.kind === "session.started");
+  const ended = records2.some((record2) => record2.kind === "session.ended");
+  return {
+    id: sessionId,
+    repository: started?.repository ?? null,
+    branch: started?.branch ?? null,
+    copilotVersion: started?.copilotVersion ?? null,
+    startedAt: started?.time ?? null,
+    status: ended ? "ended" : "open"
+  };
+}
+function send(response, status, contentType, body) {
+  response.writeHead(status, {
+    "content-type": contentType,
+    "cache-control": "no-store",
+    "x-content-type-options": "nosniff"
+  });
+  response.end(body);
+}
+function startObserveServer({ stateDir, sessionId, kaiOnly = true, port = 0 }) {
+  const token = randomBytes2(16).toString("hex");
+  const server = createServer((request, response) => {
+    const boundPort = server.address().port;
+    const allowedHosts = /* @__PURE__ */ new Set([`127.0.0.1:${boundPort}`, `localhost:${boundPort}`]);
+    if (request.method !== "GET") return send(response, 405, "text/plain", "GET only");
+    if (!allowedHosts.has(request.headers.host)) return send(response, 403, "text/plain", "forbidden");
+    const url = new URL(request.url, `http://${request.headers.host}`);
+    if (url.searchParams.get("token") !== token) return send(response, 403, "text/plain", "forbidden");
+    if (url.pathname === "/") return send(response, 200, "text/html; charset=utf-8", PAGE);
+    if (url.pathname === "/api/session") {
+      const { records: records2 } = readSessionRecords(stateDir, sessionId, { kaiOnly });
+      const body = JSON.stringify({ session: sessionSummary(sessionId, records2), records: records2 });
+      return send(response, 200, "application/json", body);
+    }
+    return send(response, 404, "text/plain", "not found");
+  });
+  return new Promise((resolve6, reject) => {
+    server.once("error", reject);
+    server.listen(port, "127.0.0.1", () => {
+      const url = `http://127.0.0.1:${server.address().port}/?token=${token}`;
+      resolve6({ server, url });
+    });
+  });
 }
 
 // src/core/lib/coordination-runtime/contract-primitives.mjs
@@ -9451,6 +9601,7 @@ export {
   defaultSessionStateDir,
   latestSessionId,
   readSessionRecords,
+  startObserveServer,
   exactPath,
   inspectPrivateLanes,
   pathHasLink,

@@ -3,25 +3,34 @@ import{createRequire as __cr}from'node:module';const require=__cr(import.meta.ur
 import {
   defaultSessionStateDir,
   latestSessionId,
-  readSessionRecords
+  readSessionRecords,
+  startObserveServer
 } from "./runtime-core.mjs";
 
 // src/core/observe.mjs
+var USAGE = [
+  "usage: observe.mjs [--session <id>] [--all] [--port <n>] [--state-dir <dir>]",
+  "       observe.mjs --print [--session <id>] [--all] [--state-dir <dir>]"
+].join("\n");
 function option(argv, name) {
   const index = argv.indexOf(name);
   return index >= 0 ? argv[index + 1] ?? null : null;
 }
-function usage() {
-  return "usage: observe.mjs --print [--session <id>] [--all] [--state-dir <dir>]";
+function printRecords({ stateDir, sessionId, kaiOnly }) {
+  const { records, unreadableLines } = readSessionRecords(stateDir, sessionId, { kaiOnly });
+  for (const record of records) console.log(JSON.stringify(record));
+  if (unreadableLines > 0) console.error(`skipped ${unreadableLines} unreadable line(s)`);
 }
-function main(argv) {
+async function serve({ stateDir, sessionId, kaiOnly, port }) {
+  const { url } = await startObserveServer({ stateDir, sessionId, kaiOnly, port });
+  console.log(`Kai observation for session ${sessionId}`);
+  console.log(url);
+  console.log("Press Ctrl+C to stop.");
+}
+async function main(argv) {
   if (argv.includes("--help")) {
-    console.log(usage());
+    console.log(USAGE);
     return 0;
-  }
-  if (!argv.includes("--print")) {
-    console.error(usage());
-    return 2;
   }
   const stateDir = option(argv, "--state-dir") ?? defaultSessionStateDir();
   const sessionId = option(argv, "--session") ?? latestSessionId(stateDir);
@@ -29,11 +38,14 @@ function main(argv) {
     console.error(`no session log found under ${stateDir}`);
     return 1;
   }
-  const { records, unreadableLines } = readSessionRecords(stateDir, sessionId, {
-    kaiOnly: !argv.includes("--all")
-  });
-  for (const record of records) console.log(JSON.stringify(record));
-  if (unreadableLines > 0) console.error(`skipped ${unreadableLines} unreadable line(s)`);
-  return 0;
+  const kaiOnly = !argv.includes("--all");
+  if (argv.includes("--print")) {
+    printRecords({ stateDir, sessionId, kaiOnly });
+    return 0;
+  }
+  await serve({ stateDir, sessionId, kaiOnly, port: Number(option(argv, "--port") ?? 0) });
+  return void 0;
 }
-process.exitCode = main(process.argv.slice(2));
+main(process.argv.slice(2)).then((code) => {
+  if (code !== void 0) process.exitCode = code;
+});
