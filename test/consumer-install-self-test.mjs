@@ -198,6 +198,7 @@ function probeEntrypoints(installedRoot, packs, consumerRoot) {
   const invocations = new Map([
     ['kai-core/scripts/activity.mjs', ['--help']],
     ['kai-core/scripts/coordinate.mjs', ['direct']],
+    ['kai-core/scripts/observe.mjs', ['--help']],
     ['kai-core/scripts/work-status.mjs', ['--root', consumerRoot, '--json']],
     ['kai-core/scripts/workspace-doctor.mjs', ['--root', consumerRoot, '--json']],
     ['kai-project-management/scripts/project.mjs', ['inspect', '--root', consumerRoot]],

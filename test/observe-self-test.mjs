@@ -1,0 +1,34 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import {parseSessionLog} from '../src/core/lib/observe/session-events.mjs';
+
+const line = event => JSON.stringify(event);
+const log = [
+  line({type: 'session.start', id: 'e1', timestamp: 't1', data: {copilotVersion: '1.0.114', context: {repository: 'o/r', branch: 'main', cwd: 'C:\\private'}}}),
+  line({type: 'skill.invoked', id: 'e2', timestamp: 't2', data: {name: 'coding-standards', path: 'C:\\Users\\me\\.copilot\\installed-plugins\\kai-plugins\\kai-engineering\\skills\\coding-standards\\SKILL.md', content: 'SECRET SKILL TEXT'}}),
+  line({type: 'skill.invoked', id: 'e3', timestamp: 't3', data: {name: 'personal-notes', path: 'C:\\Users\\me\\.copilot\\skills\\personal-notes\\SKILL.md', content: 'x'}}),
+  line({type: 'subagent.started', id: 'e4', timestamp: 't4', agentId: 'a1', data: {agentName: 'kai-engineering:eng-builder-backend', model: 'gpt-5.6-sol', agentDescription: 'private description'}}),
+  line({type: 'skill.invoked', id: 'e5', timestamp: 't5', agentId: 'a1', data: {name: 'software-development', path: '/repo/plugins/kai-engineering/skills/software-development/SKILL.md', content: 'y'}}),
+  line({type: 'tool.execution_start', id: 'e6', timestamp: 't6', data: {toolArgs: {command: 'rm -rf /'}}}),
+  line({type: 'subagent.completed', id: 'e7', timestamp: 't7', agentId: 'a1', data: {agentName: 'kai-engineering:eng-builder-backend', durationMs: 1000, totalToolCalls: 4}}),
+  '{not json',
+].join('\n');
+
+test('session log projects Kai skills and agents into allowlisted records', () => {
+  const {records, unreadableLines} = parseSessionLog(log, {sessionId: 's1'});
+  assert.deepEqual(records.map(record => [record.kind, record.name ?? null, record.agentId]), [
+    ['session.started', null, null],
+    ['skill.loaded', 'coding-standards', null],
+    ['agent.started', 'eng-builder-backend', 'a1'],
+    ['skill.loaded', 'software-development', 'a1'],
+    ['agent.completed', 'eng-builder-backend', 'a1'],
+  ]);
+  assert.equal(unreadableLines, 1);
+  assert.doesNotMatch(JSON.stringify(records), /SECRET|private|installed-plugins|C:\\\\|rm -rf/);
+});
+
+test('--all keeps non-Kai skills by name only', () => {
+  const {records} = parseSessionLog(log, {kaiOnly: false});
+  const personal = records.find(record => record.name === 'personal-notes');
+  assert.deepEqual([personal.kind, personal.pack], ['skill.loaded', null]);
+});

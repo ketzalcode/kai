@@ -9177,6 +9177,99 @@ async function execute({ verb, options: options2, body, host, cwd, env }) {
   }
 }
 
+// src/core/lib/observe/session-events.mjs
+import { existsSync as existsSync12, readdirSync as readdirSync2, readFileSync as readFileSync6, statSync as statSync3 } from "node:fs";
+import { homedir as homedir2 } from "node:os";
+import { join as join12 } from "node:path";
+var LOCAL_SKILL_ROOTS = /* @__PURE__ */ new Set([".copilot", ".agents", ".github", ".claude"]);
+function defaultSessionStateDir() {
+  return join12(homedir2(), ".copilot", "session-state");
+}
+function sessionLogPath(stateDir, sessionId) {
+  return join12(stateDir, sessionId, "events.jsonl");
+}
+function latestSessionId(stateDir) {
+  if (!existsSync12(stateDir)) return null;
+  const sessions = readdirSync2(stateDir, { withFileTypes: true }).filter((entry) => entry.isDirectory()).map((entry) => ({ id: entry.name, log: sessionLogPath(stateDir, entry.name) })).filter((session) => existsSync12(session.log)).map((session) => ({ ...session, modified: statSync3(session.log).mtimeMs })).sort((a, b) => b.modified - a.modified);
+  return sessions[0]?.id ?? null;
+}
+function packFromSkillPath(path2) {
+  if (typeof path2 !== "string") return null;
+  const parts = path2.split(/[\\/]/);
+  const skillsIndex = parts.lastIndexOf("skills");
+  if (skillsIndex < 1) return null;
+  const owner = parts[skillsIndex - 1];
+  return LOCAL_SKILL_ROOTS.has(owner) ? null : owner;
+}
+function agentIdentity(agentName) {
+  if (typeof agentName !== "string") return { name: null, pack: null };
+  const separator = agentName.indexOf(":");
+  if (separator < 0) return { name: agentName, pack: null };
+  return { name: agentName.slice(separator + 1), pack: agentName.slice(0, separator) };
+}
+function isKaiRecord(record2) {
+  if (record2.kind.startsWith("session.")) return true;
+  return typeof record2.pack === "string" && record2.pack.startsWith("kai-");
+}
+function agentRecord(kind, data) {
+  const finished = kind !== "agent.started";
+  return {
+    kind,
+    ...agentIdentity(data.agentName),
+    model: data.model ?? null,
+    ...finished ? { durationMs: data.durationMs ?? null, toolCalls: data.totalToolCalls ?? null } : {}
+  };
+}
+function toRecord(event) {
+  const data = event.data ?? {};
+  const base = { id: event.id ?? null, time: event.timestamp ?? null, agentId: event.agentId ?? null };
+  switch (event.type) {
+    case "session.start":
+      return {
+        ...base,
+        kind: "session.started",
+        repository: data.context?.repository ?? null,
+        branch: data.context?.branch ?? null,
+        copilotVersion: data.copilotVersion ?? null
+      };
+    case "session.shutdown":
+      return { ...base, kind: "session.ended" };
+    case "skill.invoked":
+      return { ...base, kind: "skill.loaded", name: data.name ?? null, pack: packFromSkillPath(data.path) };
+    case "subagent.started":
+      return { ...base, ...agentRecord("agent.started", data) };
+    case "subagent.completed":
+      return { ...base, ...agentRecord("agent.completed", data) };
+    case "subagent.failed":
+      return { ...base, ...agentRecord("agent.failed", data) };
+    default:
+      return null;
+  }
+}
+function parseSessionLog(text2, { sessionId = null, kaiOnly = true } = {}) {
+  const records2 = [];
+  let unreadableLines = 0;
+  for (const line of text2.split(/\r?\n/)) {
+    if (line.trim() === "") continue;
+    let event;
+    try {
+      event = JSON.parse(line);
+    } catch {
+      unreadableLines += 1;
+      continue;
+    }
+    const record2 = toRecord(event);
+    if (!record2) continue;
+    if (kaiOnly && !isKaiRecord(record2)) continue;
+    records2.push({ seq: records2.length + 1, sessionId, ...record2 });
+  }
+  return { sessionId, records: records2, unreadableLines };
+}
+function readSessionRecords(stateDir, sessionId, options2 = {}) {
+  const text2 = readFileSync6(sessionLogPath(stateDir, sessionId), "utf8");
+  return parseSessionLog(text2, { ...options2, sessionId });
+}
+
 // src/core/lib/coordination-runtime/contract-primitives.mjs
 import { createHash as createHash7 } from "node:crypto";
 var SUBJECT_KINDS = /* @__PURE__ */ new Set(["git", "sha256", "bundle-sha256"]);
@@ -9355,6 +9448,9 @@ export {
   readSnapshot,
   taskStatus,
   cli_exports,
+  defaultSessionStateDir,
+  latestSessionId,
+  readSessionRecords,
   exactPath,
   inspectPrivateLanes,
   pathHasLink,
